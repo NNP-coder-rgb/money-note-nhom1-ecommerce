@@ -1,6 +1,6 @@
 """
 services/dispute_service.py — Xử lý nghiệp vụ Phòng Trọng Tài Khiếu Nại 3 Bên (Disputes & Arbitration)
-Task T41: Ký quỹ escrow & Trọng tài tranh chấp (Chu Đình Minh)
+Task T41 & T43: Khiếu nại 48h & Trọng tài phán quyết giải ngân Escrow (Chu Đình Minh)
 """
 
 import random
@@ -32,12 +32,25 @@ class DisputeService:
         return db.query(Dispute).filter(Dispute.dispute_code == code).first()
 
     @staticmethod
-    def get_detail(db: Session, identifier: str) -> Optional[Dispute]:
+    def get_detail(
+        db: Session,
+        identifier: str,
+        user_id: Optional[int] = None,
+        role: Optional[str] = None
+    ) -> Optional[Dispute]:
         if identifier.isdigit():
             dispute = db.query(Dispute).filter(Dispute.id == int(identifier)).first()
-            if dispute:
-                return dispute
-        return db.query(Dispute).filter(Dispute.dispute_code == identifier).first()
+        else:
+            dispute = db.query(Dispute).filter(Dispute.dispute_code == identifier).first()
+
+        # [Task T43 - Chu Đình Minh] Chỉ người liên quan (hoặc Admin) mới có quyền xem chi tiết vụ việc
+        if dispute and user_id and role != "admin":
+            if user_id not in (dispute.buyer_id, dispute.seller_id, dispute.arbitrator_admin_id):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Bạn không có quyền truy cập hồ sơ khiếu nại này (chỉ người mua, người bán hoặc admin liên quan)."
+                )
+        return dispute
 
     @staticmethod
     def list_disputes(
@@ -74,6 +87,25 @@ class DisputeService:
 
         if order.buyer_id != buyer_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Bạn không phải người mua của đơn hàng này")
+
+        # [Task T43 - Chu Đình Minh] 1. Kiểm tra trạng thái: chỉ được khiếu nại khi tiền đang được giữ trong Escrow
+        valid_holding_statuses = ("paid", "processing", "shipping", "delivered")
+        if order.status not in valid_holding_statuses:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Chỉ có thể khiếu nại đơn hàng khi tiền đang được tạm giữ trong Escrow (Trạng thái hiện tại: {order.status})"
+            )
+
+        # [Task T43 - Chu Đình Minh] 2. Kiểm tra giới hạn 48 giờ kể từ lúc tạo đơn / giao hàng
+        ref_time = order.created_at or datetime.now()
+        now = datetime.now()
+        ref_naive = ref_time.replace(tzinfo=None) if hasattr(ref_time, "tzinfo") and ref_time.tzinfo else ref_time
+        elapsed_hours = (now - ref_naive).total_seconds() / 3600
+        if elapsed_hours > 48.0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Đã quá thời hạn 48 giờ khiếu nại theo quy định bảo vệ quyền lợi người mua ({elapsed_hours:.1f} giờ trôi qua)."
+            )
 
         # Kiểm tra xem đơn hàng đã từng mở khiếu nại chưa
         existing = db.query(Dispute).filter(Dispute.order_id == data.order_id).first()
@@ -153,6 +185,13 @@ class DisputeService:
         if dispute.status in ("resolved", "closed"):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Vụ việc đã được phán quyết, không thể gửi thêm tin nhắn")
 
+        # [Task T43 - Chu Đình Minh] Chỉ các bên liên quan mới có quyền gửi tin nhắn đối chất
+        if sender_role != "admin" and sender_id not in (dispute.buyer_id, dispute.seller_id, dispute.arbitrator_admin_id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Chỉ người mua, người bán hoặc trọng tài viên phụ trách vụ việc mới có quyền gửi tin nhắn."
+            )
+
         msg = DisputeMessage(
             dispute_id=dispute.id,
             sender_id=sender_id,
@@ -228,6 +267,25 @@ class DisputeService:
         # Cập nhật trạng thái đơn hàng
         if dispute.order:
             dispute.order.status = "refunded" if "refund" in data.solution_code else "completed"
+
+        # [Task T43 - Chu Đình Minh] Cập nhật số dư ví ký quỹ Escrow và ghi sổ cái 24/7 theo phán quyết
+        from services.escrow_service import escrow_service
+        order_total = 0
+        if dispute.order and dispute.order.total_amount:
+            order_total = dispute.order.total_amount
+        else:
+            order_total = dispute.requested_refund or 0
+
+        escrow_service.resolve_dispute_escrow(
+            db=db,
+            seller_id=dispute.seller_id,
+            buyer_id=dispute.buyer_id,
+            order_id=dispute.order_id,
+            solution_code=data.solution_code,
+            approved_refund=data.approved_refund,
+            order_total=order_total,
+            admin_id=admin_id
+        )
 
         db.commit()
         db.refresh(dispute)

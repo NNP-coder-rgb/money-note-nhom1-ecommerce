@@ -366,6 +366,15 @@
   // 7. PHÂN HỆ PHÒNG TRỌNG TÀI KHIẾU NẠI 3 BÊN (DISPUTES)
   // ==============================================================
   const DisputeAPI = {
+    // [Task T43 - Chu Đình Minh] Mở khiếu nại đơn hàng qua endpoint /orders/{id}/disputes hoặc /disputes/
+    async createOrderDispute(orderId, disputeData, buyerId = null) {
+      const qs = buyerId ? `?buyer_id=${buyerId}` : "";
+      return await request(`/orders/${orderId}/disputes${qs}`, {
+        method: "POST",
+        body: JSON.stringify(disputeData)
+      });
+    },
+
     async createDispute(buyerId, disputeData) {
       return await request(`/disputes/?buyer_id=${buyerId}`, {
         method: "POST",

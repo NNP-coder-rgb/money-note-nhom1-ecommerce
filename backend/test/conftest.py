@@ -13,10 +13,15 @@ BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BACKEND_DIR not in sys.path:
     sys.path.insert(0, BACKEND_DIR)
 
-from main import app
+from main import app, create_all_tables
 from core.database import SessionLocal, get_db
 from core.security import create_access_token
 from models.user import User
+from seed_data import auto_seed_if_empty
+
+# Khởi tạo bảng và nạp dữ liệu mẫu cho môi trường kiểm thử
+create_all_tables()
+auto_seed_if_empty()
 
 
 @pytest.fixture(scope="session")

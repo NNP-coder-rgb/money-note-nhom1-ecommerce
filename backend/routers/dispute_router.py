@@ -1,6 +1,6 @@
 """
 routers/dispute_router.py — API Endpoints Phòng Trọng Tài Khiếu Nại 3 Bên (Disputes & Tripartite Arbitration)
-Task T41: Ký quỹ escrow & Trọng tài tranh chấp (Chu Đình Minh)
+Task T41 & T43: Khiếu nại 48h & Trọng tài phán quyết giải ngân Escrow (Chu Đình Minh)
 """
 
 from typing import List, Optional, Annotated
@@ -74,8 +74,13 @@ def get_disputes(
     response_model=BaseResponse[DisputeResponse],
     summary="Chi tiết phòng trọng tài (Kèm lịch sử chat 3 bên và video/ảnh bằng chứng)"
 )
-def get_dispute_room(identifier: str, db: Session = Depends(get_db)):
-    dispute = dispute_service.get_detail(db, identifier)
+def get_dispute_room(
+    identifier: str,
+    user_id: Optional[int] = Query(None, description="Tùy chọn ID người dùng xác thực quyền xem"),
+    role: Optional[str] = Query(None, description="Tùy chọn vai trò người xem"),
+    db: Session = Depends(get_db)
+):
+    dispute = dispute_service.get_detail(db, identifier, user_id=user_id, role=role)
     if not dispute:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

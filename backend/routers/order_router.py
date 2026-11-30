@@ -1,6 +1,6 @@
 """
 routers/order_router.py — API Endpoints Quản Lý Đơn Hàng & Vận Chuyển GHN
-Nguyễn Tiến Hùng
+Nguyễn Tiến Hùng | Tích hợp Task T43: Khiếu nại đơn hàng POST /orders/{id}/disputes (Chu Đình Minh)
 """
 
 from typing import Optional, List, Annotated
@@ -12,7 +12,9 @@ from core.security import get_optional_current_user
 from models.user import User
 from schemas.common import BaseResponse, PaginatedResponse
 from schemas.order import OrderCreate, OrderUpdate, OrderResponse, OrderTrackingResponse
+from schemas.dispute import DisputeCreate, DisputeResponse
 from services.order_service import order_service
+from services.dispute_service import dispute_service
 from models.order import OrderTrackingEvent, OrderParcel
 
 router = APIRouter(prefix="/orders", tags=["Orders & Shipping (Đơn hàng & Vận chuyển)"])
@@ -154,4 +156,35 @@ def cancel_order(
         success=True,
         message="Hủy đơn hàng thành công",
         data=order
+    )
+
+
+# ==============================================================
+# [Task T43 - Chu Đình Minh] API Mở khiếu nại tranh chấp cho đơn hàng
+# ==============================================================
+@router.post(
+    "/{order_id}/disputes",
+    response_model=BaseResponse[DisputeResponse],
+    status_code=status.HTTP_201_CREATED,
+    summary="Mở hồ sơ khiếu nại tranh chấp cho đơn hàng (Trong vòng 48h khi tiền đang giữ)"
+)
+def create_order_dispute(
+    order_id: int,
+    dispute_in: DisputeCreate,
+    buyer_id: Annotated[Optional[int], Query(description="ID người mua")] = None,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db)
+):
+    target_buyer_id = current_user.id if current_user else buyer_id
+    if not target_buyer_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Yêu cầu đăng nhập hoặc cung cấp buyer_id để khiếu nại"
+        )
+    dispute_in.order_id = order_id
+    dispute = dispute_service.create_dispute(db, buyer_id=target_buyer_id, data=dispute_in)
+    return BaseResponse[DisputeResponse](
+        success=True,
+        message="Mở hồ sơ khiếu nại đơn hàng thành công! Đã tạm dừng đồng hồ giải ngân 48h.",
+        data=dispute
     )
