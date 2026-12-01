@@ -379,10 +379,14 @@
                 role: u.role,
                 avatar: u.avatar_url || "assets/images/avatars/default-avatar.svg",
                 membershipTitle: u.membership_title || "VIP MEMBER",
-                kycStatus: u.is_verified ? "VERIFIED" : "UNVERIFIED"
+                kycStatus: u.is_verified ? "VERIFIED" : "UNVERIFIED",
+                isAuthenticated: true,
+                authSource: "backend"
               }
             };
-            localStorage.setItem("hv_current_user", JSON.stringify(res.user));
+            if (typeof Auth !== "undefined" && typeof Auth.saveSession === "function") {
+              Auth.saveSession(res.user);
+            }
           }
         } catch (apiErr) {
           console.warn("[Login] API Backend thông báo:", apiErr.message);
@@ -682,16 +686,18 @@
         name: fullName,
         role: (backendUser && backendUser.role) || parsedRole || "buyer",
         avatar: avatar,
-        token: backendToken || ("bearer_google_" + accessToken.slice(-12))
+        isAuthenticated: true,
+        authSource: backendUser ? "backend" : "google_local"
       };
 
-      if (typeof Auth !== "undefined" && Auth.loginWithGoogle) {
+      if (backendUser && typeof Auth !== "undefined" && typeof Auth.saveSession === "function") {
+        Auth.saveSession(sessionUser);
+      } else if (typeof Auth !== "undefined" && Auth.loginWithGoogle) {
         Auth.loginWithGoogle({
           email: email,
           name: fullName,
           avatar: avatar,
           role: sessionUser.role,
-          token: sessionUser.token
         });
       }
 
@@ -1032,9 +1038,6 @@
             if (apiLogin && apiLogin.success && apiLogin.data) {
               loginSuccess = true;
               sessionUser = apiLogin.data.user;
-              if (apiLogin.data.access_token) {
-                localStorage.setItem("hv_access_token", apiLogin.data.access_token);
-              }
             }
           } catch (e) {
             console.warn("[Phone/Email Login] API backend login fallback:", e.message);

@@ -5,11 +5,18 @@ test_auth.py — Kiểm thử tự động Phân hệ Xác thực, Đăng ký, �
 import uuid
 import pytest
 from core.database import SessionLocal
-from core.security import hash_password, verify_password, create_access_token, decode_access_token
+from fastapi import HTTPException, Request, Response
+from core.security import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    decode_access_token,
+    get_current_user,
+    get_optional_current_user,
+)
 from services.auth_service import auth_service
 from schemas.user import UserCreate, UserLogin
-from routers.auth_router import login, get_current_user_profile
-from fastapi import HTTPException
+from routers.auth_router import login, register, logout, get_current_user_profile
 
 
 @pytest.fixture
@@ -102,3 +109,96 @@ def test_router_get_profile_unauthorized(db):
     with pytest.raises(HTTPException) as exc:
         get_current_user_profile(user_id=None, current_user=None, db=db)
     assert exc.value.status_code == 401
+
+
+def _build_mock_request(scheme: str = "http", cookie_header: str = "") -> Request:
+    headers = []
+    if scheme == "https":
+        headers.append((b"x-forwarded-proto", b"https"))
+    if cookie_header:
+        headers.append((b"cookie", cookie_header.encode("latin-1")))
+    scope = {
+        "type": "http",
+        "scheme": scheme,
+        "server": ("money-note-nhom1-ecommerce.onrender.com", 443 if scheme == "https" else 80),
+        "method": "GET",
+        "path": "/api/v1/auth/me",
+        "headers": headers,
+        "query_string": b"",
+    }
+    return Request(scope)
+
+
+def _extract_cookie_from_response(response: Response, cookie_name: str) -> str:
+    for header_val in response.headers.getlist("set-cookie"):
+        prefix = f"{cookie_name}="
+        if header_val.startswith(prefix):
+            return header_val.split(";", 1)[0][len(prefix):]
+    return ""
+
+
+def test_cookie_auth_on_login_and_logout(db):
+    """Đăng nhập phải cấp HttpOnly Cookie hybrid_access_token và tự động duy trì phiên trên /auth/me."""
+    req = _build_mock_request(scheme="https")
+    resp = Response()
+    login_in = UserLogin(
+        username_or_phone="admin@hybridstore.vn",
+        password="admin123456"
+    )
+    login_res = login(login_in=login_in, request=req, response=resp, db=db)
+    assert login_res.success is True
+
+    set_cookies = resp.headers.getlist("set-cookie")
+    assert any("hybrid_access_token=" in c for c in set_cookies)
+    cookie_header = next(c for c in set_cookies if "hybrid_access_token=" in c).lower()
+    assert "httponly" in cookie_header
+    assert "samesite=lax" in cookie_header
+    assert "secure" in cookie_header
+
+    token_val = _extract_cookie_from_response(resp, "hybrid_access_token")
+    assert len(token_val) > 20
+
+    # Gửi lại Request chỉ có Cookie (không có Authorization header) -> Tự động xác thực user
+    auth_req = _build_mock_request(cookie_header=f"hybrid_access_token={token_val}")
+    current_user = get_current_user(request=auth_req, token=None, db=db)
+    assert current_user.email == "admin@hybridstore.vn"
+
+    profile_res = get_current_user_profile(
+        user_id=None,
+        current_user=get_optional_current_user(request=auth_req, token=None, db=db),
+        db=db
+    )
+    assert profile_res.success is True
+    assert profile_res.data.email == "admin@hybridstore.vn"
+
+    # Đăng xuất -> Xóa HttpOnly Cookie
+    logout_resp = Response()
+    logout_res = logout(request=req, response=logout_resp)
+    assert logout_res.success is True
+    deleted_cookies = [c.lower() for c in logout_resp.headers.getlist("set-cookie")]
+    assert any("hybrid_access_token=" in c and "max-age=0" in c for c in deleted_cookies)
+
+
+def test_cookie_auth_on_register(db):
+    """Đăng ký tài khoản mới cũng phải cấp HttpOnly Cookie để người dùng vào lại không cần đăng nhập."""
+    unique_suffix = uuid.uuid4().hex[:6]
+    reg_email = f"cookie_reg_{unique_suffix}@hybrid.vn"
+    req = _build_mock_request(scheme="http")
+    resp = Response()
+    user_in = UserCreate(
+        email=reg_email,
+        phone=f"09{int(unique_suffix, 16) % 100000000:08d}",
+        full_name="Cookie Register User",
+        username=f"cookie_reg_{unique_suffix}",
+        password="TestPassword123@",
+        role="buyer"
+    )
+    reg_res = register(user_in=user_in, request=req, response=resp, db=db)
+    assert reg_res.success is True
+
+    token_val = _extract_cookie_from_response(resp, "hybrid_access_token")
+    assert len(token_val) > 20
+
+    auth_req = _build_mock_request(cookie_header=f"hybrid_access_token={token_val}")
+    current_user = get_current_user(request=auth_req, token=None, db=db)
+    assert current_user.email == reg_email

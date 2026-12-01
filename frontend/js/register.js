@@ -97,17 +97,21 @@
       btn.disabled = false;
       btn.innerHTML = original;
 
-      // 1. Thử gọi API Backend đăng ký tài khoản vào CSDL 23 bảng
+      // 1. Thử gọi API Backend đăng ký tài khoản vào CSDL 23 bảng (Backend tự động cấp HttpOnly Cookie Token)
+      let backendUser = null;
       if (typeof API !== "undefined" && API.Auth) {
         try {
-          await API.Auth.register({
+          const apiRes = await API.Auth.register({
             email: data.email.trim(),
             phone: data.phone.trim(),
             password: data.password,
             full_name: data.fullName.trim(),
             role: data.role || "buyer"
           });
-          console.log("✅ Đăng ký tài khoản thành công vào Backend Database!");
+          if (apiRes && apiRes.success && apiRes.data) {
+            backendUser = apiRes.data;
+          }
+          console.log("✅ Đăng ký tài khoản thành công và đã lưu Token vào Cookie!");
         } catch (apiErr) {
           console.warn("[Register] API Backend warning:", apiErr.message);
         }
@@ -120,21 +124,35 @@
         return;
       }
 
-      // Gợi ý sẵn email ở trang đăng nhập
-      sessionStorage.setItem("hv_prefill", data.email.trim());
+      // Lưu phiên đăng nhập vào Cookie để người dùng không cần đăng nhập lại khi vào trang
+      if (typeof Auth !== "undefined" && typeof Auth.saveSession === "function") {
+        const regUser = backendUser || res.user;
+        Auth.saveSession({
+          id: regUser.id,
+          fullName: regUser.full_name || regUser.fullName || data.fullName.trim(),
+          username: regUser.username || data.email.trim().split("@")[0],
+          email: regUser.email || data.email.trim(),
+          phone: regUser.phone || data.phone.trim(),
+          role: (regUser.role || data.role || "buyer").toLowerCase(),
+          avatar: regUser.avatar_url || "assets/images/avatars/default-avatar.svg",
+          kycStatus: regUser.is_verified ? "VERIFIED" : "UNVERIFIED",
+          isAuthenticated: true,
+          authSource: backendUser ? "backend" : "local_fallback",
+        });
+      }
 
       const isSellerReg = data.role === "seller";
-      const loginUrl = "auth_login.html" + (isSellerReg ? "?role=seller" : "");
+      const nextUrl = isSellerReg ? "../seller/dashboard.html" : "../../index.html";
 
       showPopup({
         type: "success",
         title: "Đăng ký thành công!",
         message: isSellerReg
-          ? "Tài khoản Người Bán đã được tạo thành công! Hãy đăng nhập để truy cập Kênh Quản Lý Gian Hàng."
-          : "Tài khoản của bạn đã được tạo thành công! Hãy đăng nhập để bắt đầu trải nghiệm mua sắm.",
-        confirmText: "Đến trang đăng nhập",
+          ? "Tài khoản Người Bán đã được tạo và tự động đăng nhập bằng Cookie bảo mật! Bạn có thể vào Kênh Quản Lý Gian Hàng ngay."
+          : "Tài khoản của bạn đã được tạo và tự động đăng nhập bằng Cookie bảo mật! Bạn không cần đăng nhập lại khi truy cập.",
+        confirmText: isSellerReg ? "Vào Kênh Người Bán" : "Bắt đầu mua sắm",
         onConfirm: () => {
-          window.location.href = loginUrl;
+          window.location.href = nextUrl;
         },
       });
     }, 800);

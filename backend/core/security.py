@@ -8,7 +8,7 @@ from typing import Optional
 import hashlib
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 
@@ -16,11 +16,64 @@ from core.config import settings
 from core.database import get_db
 from models.user import User
 
+AUTH_COOKIE_NAME = "hybrid_access_token"
+LEGACY_AUTH_COOKIE_NAME = "hv_access_token"
+
 # Khai báo schema Bearer Token cho Swagger UI
 oauth2_scheme = OAuth2PasswordBearer(
     tokenUrl=f"{settings.API_V1_STR}/auth/login",
     auto_error=False
 )
+
+
+def _is_https_request(request: Optional[Request]) -> bool:
+    """Xác định request hiện tại có chạy qua HTTPS (bao gồm reverse proxy trên Render) hay không."""
+    if not request:
+        return False
+    forwarded_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if forwarded_proto:
+        return forwarded_proto == "https"
+    return request.url.scheme == "https"
+
+
+def set_auth_cookie(
+    response: Optional[Response],
+    token: str,
+    request: Optional[Request] = None
+) -> None:
+    """Lưu JWT Access Token vào HttpOnly Cookie để tự động duy trì đăng nhập."""
+    if not response or not token:
+        return
+    max_age = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    is_secure = _is_https_request(request)
+    response.set_cookie(
+        key=AUTH_COOKIE_NAME,
+        value=token,
+        max_age=max_age,
+        expires=max_age,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_secure,
+    )
+
+
+def clear_auth_cookie(
+    response: Optional[Response],
+    request: Optional[Request] = None
+) -> None:
+    """Xóa Cookie chứa JWT Access Token khi người dùng đăng xuất."""
+    if not response:
+        return
+    is_secure = _is_https_request(request)
+    for cookie_name in (AUTH_COOKIE_NAME, LEGACY_AUTH_COOKIE_NAME):
+        response.delete_cookie(
+            key=cookie_name,
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=is_secure,
+        )
 
 
 def hash_password(password: str) -> str:
@@ -77,12 +130,25 @@ def decode_access_token(token: str) -> Optional[dict]:
         return None
 
 
+def _extract_token(request: Optional[Request], header_token: Optional[str]) -> Optional[str]:
+    """Ưu tiên lấy JWT từ Authorization header, sau đó tự động lấy từ Cookie."""
+    if header_token:
+        return header_token
+    if request and getattr(request, "cookies", None):
+        return (
+            request.cookies.get(AUTH_COOKIE_NAME)
+            or request.cookies.get(LEGACY_AUTH_COOKIE_NAME)
+        )
+    return None
+
+
 def get_current_user(
+    request: Request = None,
     token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ) -> User:
     """
-    Dependency lấy thông tin người dùng hiện tại từ Bearer Token:
+    Dependency lấy thông tin người dùng hiện tại từ Bearer Token hoặc HttpOnly Cookie:
     Triệt tiêu hoàn toàn lỗ hổng IDOR do client gửi ID giả mạo.
     """
     credentials_exception = HTTPException(
@@ -91,11 +157,12 @@ def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    if not token:
+    resolved_token = _extract_token(request, token)
+    if not resolved_token:
         raise credentials_exception
 
     # Xử lý nếu client gửi chuỗi bearer_ hoặc Bearer
-    clean_token = token
+    clean_token = resolved_token
     if clean_token.lower().startswith("bearer "):
         clean_token = clean_token[7:].strip()
 
@@ -131,14 +198,16 @@ def get_current_user(
 
 
 def get_optional_current_user(
+    request: Request = None,
     token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db)
 ) -> Optional[User]:
     """Dependency lấy người dùng tùy chọn (cho phép cả khách và người dùng đăng nhập)."""
-    if not token:
+    resolved_token = _extract_token(request, token)
+    if not resolved_token:
         return None
     try:
-        return get_current_user(token=token, db=db)
+        return get_current_user(request=request, token=resolved_token, db=db)
     except HTTPException:
         return None
 

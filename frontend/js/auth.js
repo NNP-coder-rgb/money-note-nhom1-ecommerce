@@ -3,6 +3,119 @@
   const USERS_KEY = "hv_users";
   const CURRENT_KEY = "hv_current_user";
   const KYC_REQUESTS_KEY = "hv_kyc_requests";
+  const GOOGLE_ACC_KEY = "hv_browser_google_account";
+  const COOKIE_DAYS = 7;
+
+  function canUseCookies() {
+    return typeof document !== "undefined" && typeof document.cookie === "string";
+  }
+
+  function setCookieValue(name, value, days = COOKIE_DAYS) {
+    if (!canUseCookies()) return;
+    const maxAge = Math.max(1, Math.floor(days * 24 * 60 * 60));
+    const secureFlag = (typeof window !== "undefined" && window.location && window.location.protocol === "https:") ? "; Secure" : "";
+    document.cookie = `${name}=${encodeURIComponent(String(value))}; Path=/; Max-Age=${maxAge}; SameSite=Lax${secureFlag}`;
+  }
+
+  function getCookieValue(name) {
+    if (!canUseCookies()) return null;
+    const prefix = name + "=";
+    const parts = document.cookie.split(";");
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i].trim();
+      if (part.indexOf(prefix) === 0) {
+        try {
+          return decodeURIComponent(part.substring(prefix.length));
+        } catch (e) {
+          return part.substring(prefix.length);
+        }
+      }
+    }
+    return null;
+  }
+
+  function deleteCookieValue(name) {
+    if (!canUseCookies()) return;
+    const secureFlag = (typeof window !== "undefined" && window.location && window.location.protocol === "https:") ? "; Secure" : "";
+    document.cookie = `${name}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secureFlag}`;
+  }
+
+  function makeCookieSafeSession(session) {
+    if (!session) return null;
+    const copy = { ...session, isAuthenticated: true };
+    if (typeof copy.avatar === "string" && copy.avatar.startsWith("data:") && copy.avatar.length > 512) {
+      copy.avatar = "assets/images/avatars/default-avatar.svg";
+    }
+    if (copy.kycData && typeof copy.kycData === "object") {
+      // Tránh vượt giới hạn 4KB của Cookie do lưu chuỗi ảnh base64
+      copy.kycData = {
+        idCardNumber: copy.kycData.idCardNumber,
+        cardFullName: copy.kycData.cardFullName,
+        verifiedAt: copy.kycData.verifiedAt,
+        status: copy.kycData.status,
+      };
+    }
+    return copy;
+  }
+
+  function writeCurrentSession(session) {
+    if (canUseCookies()) {
+      const safe = makeCookieSafeSession(session);
+      if (safe) {
+        setCookieValue(CURRENT_KEY, JSON.stringify(safe), COOKIE_DAYS);
+      }
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.removeItem(CURRENT_KEY);
+          localStorage.removeItem("hybrid_current_user");
+          localStorage.removeItem("hv_access_token");
+          localStorage.removeItem("hybrid_access_token");
+        }
+      } catch (e) {}
+      return;
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(CURRENT_KEY, JSON.stringify(session));
+      }
+    } catch (e) {}
+  }
+
+  function readCurrentSession() {
+    if (canUseCookies()) {
+      try {
+        const raw = getCookieValue(CURRENT_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return null;
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        return JSON.parse(localStorage.getItem(CURRENT_KEY));
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function clearCurrentSessionAndTokens() {
+    deleteCookieValue(CURRENT_KEY);
+    deleteCookieValue("hybrid_access_token");
+    deleteCookieValue("hv_access_token");
+    deleteCookieValue("hybrid_current_user");
+    deleteCookieValue(GOOGLE_ACC_KEY);
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem(CURRENT_KEY);
+        localStorage.removeItem("hv_access_token");
+        localStorage.removeItem("hybrid_current_user");
+        localStorage.removeItem("hybrid_access_token");
+        localStorage.removeItem(GOOGLE_ACC_KEY);
+      }
+      if (typeof sessionStorage !== "undefined") {
+        sessionStorage.clear();
+      }
+    } catch (e) {}
+  }
 
   // Tài khoản mẫu hệ thống
   // Mẫu ảnh mô phỏng thẻ CCCD gắn chip chuẩn C06 ICAO 9303 (Mặt trước & Mặt sau)
@@ -407,9 +520,7 @@
           role: "admin",
           isAuthenticated: true
         };
-        try {
-          localStorage.setItem(CURRENT_KEY, JSON.stringify(session));
-        } catch (e) {}
+        writeCurrentSession(session);
         if (typeof Utils !== "undefined") {
           if (Utils.Wishlist && typeof Utils.Wishlist.refresh === "function") Utils.Wishlist.refresh();
           if (Utils.Cart) {
@@ -468,9 +579,7 @@
         kycStatus: user.kycStatus || "UNVERIFIED",
         kycData: user.kycData || null,
       };
-      try {
-        localStorage.setItem(CURRENT_KEY, JSON.stringify(session));
-      } catch (e) {}
+      writeCurrentSession(session);
       if (typeof Utils !== "undefined") {
         if (Utils.Wishlist && typeof Utils.Wishlist.refresh === "function") Utils.Wishlist.refresh();
         if (Utils.Cart) {
@@ -510,7 +619,12 @@
 
     getBrowserGoogleAccount() {
       try {
-        const raw = localStorage.getItem("hv_browser_google_account");
+        if (canUseCookies()) {
+          const raw = getCookieValue(GOOGLE_ACC_KEY);
+          if (raw) return JSON.parse(raw);
+          return null;
+        }
+        const raw = localStorage.getItem(GOOGLE_ACC_KEY);
         if (raw) return JSON.parse(raw);
       } catch (e) {}
       // Không gán tài khoản mặc định cố định, mỗi thiết bị tự lưu tài khoản riêng
@@ -520,13 +634,19 @@
     setBrowserGoogleAccount(acc) {
       if (!acc || !acc.email) return;
       try {
-        localStorage.setItem("hv_browser_google_account", JSON.stringify(acc));
+        if (canUseCookies()) {
+          setCookieValue(GOOGLE_ACC_KEY, JSON.stringify(acc), COOKIE_DAYS);
+          if (typeof localStorage !== "undefined") localStorage.removeItem(GOOGLE_ACC_KEY);
+          return;
+        }
+        localStorage.setItem(GOOGLE_ACC_KEY, JSON.stringify(acc));
       } catch (e) {}
     },
 
     clearBrowserGoogleAccount() {
+      deleteCookieValue(GOOGLE_ACC_KEY);
       try {
-        localStorage.removeItem("hv_browser_google_account");
+        if (typeof localStorage !== "undefined") localStorage.removeItem(GOOGLE_ACC_KEY);
       } catch (e) {}
     },
 
@@ -609,9 +729,7 @@
         kycStatus: user.kycStatus || "VERIFIED",
         kycData: user.kycData || null,
       };
-      try {
-        localStorage.setItem(CURRENT_KEY, JSON.stringify(session));
-      } catch (e) {}
+      writeCurrentSession(session);
       if (typeof Utils !== "undefined") {
         if (Utils.Wishlist && typeof Utils.Wishlist.refresh === "function") Utils.Wishlist.refresh();
         if (Utils.Cart) {
@@ -825,9 +943,7 @@
         kycStatus: user.kycStatus || "UNVERIFIED",
         kycData: user.kycData || null,
       };
-      try {
-        localStorage.setItem(CURRENT_KEY, JSON.stringify(session));
-      } catch (e) {}
+      writeCurrentSession(session);
       if (typeof Utils !== "undefined") {
         if (Utils.Wishlist && typeof Utils.Wishlist.refresh === "function") Utils.Wishlist.refresh();
         if (Utils.Cart) {
@@ -1079,9 +1195,14 @@
       return { ok: true, message: "Đặt lại mật khẩu thành công!", user: users[uIndex], newPassword };
     },
 
+    saveSession(session) {
+      writeCurrentSession(session);
+      return session;
+    },
+
     current() {
       try {
-        const session = JSON.parse(localStorage.getItem(CURRENT_KEY));
+        const session = readCurrentSession();
         if (!session) return null;
         // Tự động đồng bộ trạng thái mới nhất từ danh sách users
         const users = readUsers();
@@ -1112,14 +1233,18 @@
     },
 
     logout() {
-      try {
-        localStorage.removeItem(CURRENT_KEY);
-        localStorage.removeItem("hv_access_token");
-        localStorage.removeItem("hybrid_current_user");
-        localStorage.removeItem("hybrid_access_token");
-        localStorage.removeItem("hv_browser_google_account");
-        sessionStorage.clear();
-      } catch (e) {}
+      clearCurrentSessionAndTokens();
+      if (typeof window !== "undefined" && window.API && window.API.Auth && typeof window.API.Auth.logout === "function") {
+        window.API.Auth.logout();
+      } else if (typeof fetch === "function" && canUseCookies()) {
+        try {
+          fetch("/api/v1/auth/logout", {
+            method: "POST",
+            credentials: "include",
+            keepalive: true
+          }).catch(() => {});
+        } catch (e) {}
+      }
       if (typeof Utils !== "undefined") {
         if (Utils.Wishlist && typeof Utils.Wishlist.refresh === "function") Utils.Wishlist.refresh();
         if (Utils.Cart && typeof Utils.Cart.syncBadge === "function") Utils.Cart.syncBadge();
@@ -1201,9 +1326,7 @@
       // Cập nhật session hiện tại
       currentUser.kycStatus = "PENDING";
       currentUser.kycData = newRequest;
-      try {
-        localStorage.setItem(CURRENT_KEY, JSON.stringify(currentUser));
-      } catch (e) {}
+      writeCurrentSession(currentUser);
 
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -1240,9 +1363,7 @@
       if (curr && (curr.id === req.userId || curr.email === req.email)) {
         curr.kycStatus = "VERIFIED";
         curr.kycData = req;
-        try {
-          localStorage.setItem(CURRENT_KEY, JSON.stringify(curr));
-        } catch (e) {}
+        writeCurrentSession(curr);
       }
 
       if (typeof window !== "undefined") {
@@ -1273,9 +1394,7 @@
       const curr = this.current();
       if (curr && (curr.id === req.userId || curr.email === req.email)) {
         curr.kycStatus = "REJECTED";
-        try {
-          localStorage.setItem(CURRENT_KEY, JSON.stringify(curr));
-        } catch (e) {}
+        writeCurrentSession(curr);
       }
 
       if (typeof window !== "undefined") {
@@ -1314,9 +1433,7 @@
         if (curr.kycData) users[idx].kycData = curr.kycData;
         writeUsers(users);
       }
-      try {
-        localStorage.setItem(CURRENT_KEY, JSON.stringify(curr));
-      } catch (e) {}
+      writeCurrentSession(curr);
 
       if (typeof window !== "undefined") {
         window.dispatchEvent(
@@ -1375,9 +1492,7 @@
         writeUsers(users);
       }
 
-      try {
-        localStorage.setItem(CURRENT_KEY, JSON.stringify(curr));
-      } catch (e) {}
+      writeCurrentSession(curr);
 
       if (typeof window !== "undefined") {
         window.dispatchEvent(

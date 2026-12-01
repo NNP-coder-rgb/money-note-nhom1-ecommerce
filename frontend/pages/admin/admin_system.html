@@ -2157,8 +2157,11 @@
             role: "admin",
             avatar: "AD",
             phone: "1900 8888",
+            isAuthenticated: true,
           };
-          localStorage.setItem("hv_current_user", JSON.stringify(cur));
+          if (typeof Auth !== "undefined" && typeof Auth.saveSession === "function") {
+            Auth.saveSession(cur);
+          }
         }
 
         const nameEl = document.getElementById("adminDisplayName");

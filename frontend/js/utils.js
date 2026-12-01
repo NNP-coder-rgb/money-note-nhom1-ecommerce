@@ -807,8 +807,8 @@
       try {
         if (typeof Auth !== "undefined" && typeof Auth.current === "function") {
           user = Auth.current();
-        } else if (typeof localStorage !== "undefined") {
-          user = JSON.parse(localStorage.getItem("hv_current_user") || "null");
+        } else {
+          user = readCookieSession(AUTH_STORAGE_KEY);
         }
       } catch (e) {}
 
@@ -1043,18 +1043,86 @@
   };
 
   /* =========================================================================
-     8. ĐĂNG NHẬP GIẢ & QUẢN LÝ PHIÊN (Auth) - Task [FE] T12
+     8. ĐĂNG NHẬP GIẢ & QUẢN LÝ PHIÊN (Auth) - Task [FE] T12 (Cookie-backed)
      ========================================================================= */
   const AUTH_STORAGE_KEY = "hv_current_user";
 
+  function canUseBrowserCookies() {
+    return typeof document !== "undefined" && typeof document.cookie === "string";
+  }
+
+  function readCookieSession(key) {
+    if (canUseBrowserCookies()) {
+      const prefix = key + "=";
+      const parts = document.cookie.split(";");
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i].trim();
+        if (part.indexOf(prefix) === 0) {
+          try {
+            return JSON.parse(decodeURIComponent(part.substring(prefix.length)));
+          } catch (e) {
+            return null;
+          }
+        }
+      }
+      return null;
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        return JSON.parse(localStorage.getItem(key) || "null");
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function writeCookieSession(key, value) {
+    if (canUseBrowserCookies()) {
+      const compact = { ...value };
+      if (typeof compact.avatar === "string" && compact.avatar.startsWith("data:") && compact.avatar.length > 512) {
+        compact.avatar = "assets/images/avatars/default-avatar.svg";
+      }
+      if (compact.kycData && typeof compact.kycData === "object") {
+        compact.kycData = { idCardNumber: compact.kycData.idCardNumber, status: compact.kycData.status };
+      }
+      const maxAge = 7 * 24 * 60 * 60;
+      const secureFlag = (typeof window !== "undefined" && window.location && window.location.protocol === "https:") ? "; Secure" : "";
+      document.cookie = `${key}=${encodeURIComponent(JSON.stringify(compact))}; Path=/; Max-Age=${maxAge}; SameSite=Lax${secureFlag}`;
+      if (typeof localStorage !== "undefined") {
+        try {
+          localStorage.removeItem(key);
+          localStorage.removeItem("hv_access_token");
+          localStorage.removeItem("hybrid_access_token");
+          localStorage.removeItem("hybrid_current_user");
+        } catch (e) {}
+      }
+      return;
+    }
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, JSON.stringify(value));
+    }
+  }
+
+  function clearAllSessionCookies() {
+    if (canUseBrowserCookies()) {
+      const secureFlag = (typeof window !== "undefined" && window.location && window.location.protocol === "https:") ? "; Secure" : "";
+      [AUTH_STORAGE_KEY, "hv_access_token", "hybrid_access_token", "hybrid_current_user", "hv_browser_google_account"].forEach((k) => {
+        document.cookie = `${k}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secureFlag}`;
+      });
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        localStorage.removeItem("hv_access_token");
+        localStorage.removeItem("hybrid_current_user");
+        localStorage.removeItem("hybrid_access_token");
+        localStorage.removeItem("hv_browser_google_account");
+      } catch (e) {}
+    }
+  }
+
   const Auth = {
     current() {
-      if (typeof localStorage === "undefined") return null;
-      try {
-        return JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY));
-      } catch (e) {
-        return null;
-      }
+      return readCookieSession(AUTH_STORAGE_KEY);
     },
     getCurrentUser() {
       return Auth.current();
@@ -1089,9 +1157,7 @@
         loginAt: new Date().toISOString(),
       };
 
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(sessionUser));
-      }
+      writeCookieSession(AUTH_STORAGE_KEY, sessionUser);
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("auth:changed", { detail: { user: sessionUser } }),
@@ -1100,14 +1166,9 @@
       return { success: true, user: sessionUser };
     },
     mockLogout() {
-      if (typeof localStorage !== "undefined") {
-        try {
-          localStorage.removeItem(AUTH_STORAGE_KEY);
-          localStorage.removeItem("hv_access_token");
-          localStorage.removeItem("hybrid_current_user");
-          localStorage.removeItem("hybrid_access_token");
-          localStorage.removeItem("hv_browser_google_account");
-        } catch (e) {}
+      clearAllSessionCookies();
+      if (typeof window !== "undefined" && window.API && window.API.Auth && typeof window.API.Auth.logout === "function") {
+        window.API.Auth.logout();
       }
       if (typeof sessionStorage !== "undefined") {
         try { sessionStorage.clear(); } catch (e) {}
@@ -1140,9 +1201,7 @@
         isAuthenticated: true,
       };
       user.role = newRole;
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
-      }
+      writeCookieSession(AUTH_STORAGE_KEY, user);
       if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("auth:changed", { detail: { user } }),
@@ -1546,8 +1605,8 @@
       try {
         if (typeof Auth !== "undefined" && typeof Auth.current === "function") {
           user = Auth.current();
-        } else if (typeof localStorage !== "undefined") {
-          user = JSON.parse(localStorage.getItem("hv_current_user") || "null");
+        } else {
+          user = readCookieSession(AUTH_STORAGE_KEY);
         }
       } catch (e) {}
 
@@ -1574,7 +1633,7 @@
           if (typeof Auth !== "undefined" && typeof Auth.current === "function") {
             user = Auth.current();
           } else {
-            user = JSON.parse(localStorage.getItem("hv_current_user") || "null");
+            user = readCookieSession(AUTH_STORAGE_KEY);
           }
         } catch (e) {}
 
@@ -1634,8 +1693,8 @@
       // Đồng bộ tới backend API nếu có đăng nhập
       try {
         let user = typeof Auth !== "undefined" && typeof Auth.current === "function" ? Auth.current() : null;
-        if (!user && typeof localStorage !== "undefined") {
-          user = JSON.parse(localStorage.getItem("hv_current_user") || "null");
+        if (!user) {
+          user = readCookieSession(AUTH_STORAGE_KEY);
         }
         if (user && user.id && window.API && window.API.Interaction) {
           window.API.Interaction.toggleWishlist(user.id, strId).catch(() => {});

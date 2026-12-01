@@ -9,7 +9,7 @@ import secrets
 import string
 import json
 import urllib.request
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from core.config import settings
@@ -18,7 +18,9 @@ from core.security import (
     create_access_token,
     get_current_user,
     get_optional_current_user,
-    get_current_admin
+    get_current_admin,
+    set_auth_cookie,
+    clear_auth_cookie
 )
 from schemas.common import BaseResponse
 from schemas.user import (
@@ -47,7 +49,12 @@ _PHONE_OTP_STORE: Dict[str, Dict[str, Any]] = {}
     status_code=status.HTTP_201_CREATED,
     summary="Đăng ký tài khoản mới"
 )
-def register(user_in: UserCreate, db: Session = Depends(get_db)):
+def register(
+    user_in: UserCreate,
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db)
+):
     if auth_service.get_by_email(db, user_in.email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -59,6 +66,10 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
             detail=f"Số điện thoại '{user_in.phone}' đã được đăng ký"
         )
     new_user = auth_service.create_user(db, user_in=user_in)
+    access_token = create_access_token(
+        data={"sub": str(new_user.id), "role": new_user.role, "email": new_user.email}
+    )
+    set_auth_cookie(response, access_token, request)
     return BaseResponse[UserResponse](
         success=True,
         message="Đăng ký tài khoản thành công",
@@ -71,17 +82,23 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
     response_model=BaseResponse[dict],
     summary="Đăng nhập hệ thống"
 )
-def login(login_in: UserLogin, db: Session = Depends(get_db)):
+def login(
+    login_in: UserLogin,
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db)
+):
     user = auth_service.authenticate(db, login_in.username_or_phone, login_in.password)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Tài khoản hoặc mật khẩu không chính xác"
         )
-    # Cấp phát JWT token ký số bảo mật chuẩn RFC 7519
+    # Cấp phát JWT token ký số bảo mật chuẩn RFC 7519 và lưu vào HttpOnly Cookie
     access_token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "email": user.email}
     )
+    set_auth_cookie(response, access_token, request)
     user_data = UserResponse.model_validate(user).model_dump()
     return BaseResponse[dict](
         success=True,
@@ -91,6 +108,23 @@ def login(login_in: UserLogin, db: Session = Depends(get_db)):
             "access_token": access_token,
             "token_type": "bearer"
         }
+    )
+
+
+@router.post(
+    "/logout",
+    response_model=BaseResponse[dict],
+    summary="Đăng xuất hệ thống và xóa Cookie xác thực"
+)
+def logout(
+    request: Request = None,
+    response: Response = None
+):
+    clear_auth_cookie(response, request)
+    return BaseResponse[dict](
+        success=True,
+        message="Đăng xuất và xóa Cookie xác thực thành công",
+        data={"logged_out": True}
     )
 
 
@@ -476,7 +510,12 @@ def send_phone_otp_sms(body: PhoneOtpRequest):
     response_model=BaseResponse[dict],
     summary="Đăng nhập bằng số điện thoại hoặc Email và mã OTP bảo mật"
 )
-def login_phone_otp(body: PhoneOtpVerify, db: Session = Depends(get_db)):
+def login_phone_otp(
+    body: PhoneOtpVerify,
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db)
+):
     raw_input = body.phone.strip()
     is_email = "@" in raw_input and "." in raw_input
     key = raw_input.lower() if is_email else "".join([c for c in raw_input if c.isdigit()])
@@ -544,6 +583,7 @@ def login_phone_otp(body: PhoneOtpVerify, db: Session = Depends(get_db)):
     access_token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "email": user.email}
     )
+    set_auth_cookie(response, access_token, request)
     user_data = UserResponse.model_validate(user).model_dump()
     return BaseResponse[dict](
         success=True,
@@ -580,7 +620,12 @@ def get_google_oauth_config():
     response_model=BaseResponse[dict],
     summary="Xác minh Token từ Google Identity Services và Đăng nhập"
 )
-def verify_google_oauth_token(body: GoogleTokenVerify, db: Session = Depends(get_db)):
+def verify_google_oauth_token(
+    body: GoogleTokenVerify,
+    request: Request = None,
+    response: Response = None,
+    db: Session = Depends(get_db)
+):
     access_token = body.access_token
 
     google_user_info = None
@@ -619,6 +664,7 @@ def verify_google_oauth_token(body: GoogleTokenVerify, db: Session = Depends(get
     jwt_token = create_access_token(
         data={"sub": str(user.id), "role": user.role, "email": user.email}
     )
+    set_auth_cookie(response, jwt_token, request)
     user_data = UserResponse.model_validate(user).model_dump()
     return BaseResponse[dict](
         success=True,

@@ -2401,6 +2401,19 @@
         var variant = headerEl.getAttribute("data-variant") || Header.MARKETPLACE;
         var title = headerEl.getAttribute("data-title") || "";
         Header.render(headerEl, { variant: variant, title: title });
+        if (typeof window !== "undefined" && !window.__headerAuthSyncBound) {
+          window.__headerAuthSyncBound = true;
+          var syncHeaderAuth = function () {
+            var target = document.querySelector('[data-component="header"]');
+            if (target) {
+              var v = target.getAttribute("data-variant") || Header.MARKETPLACE;
+              var t = target.getAttribute("data-title") || "";
+              Header.render(target, { variant: v, title: t });
+            }
+          };
+          window.addEventListener("auth:changed", syncHeaderAuth);
+          window.addEventListener("auth:logout", syncHeaderAuth);
+        }
       } else {
         Header.bindEvents();
       }

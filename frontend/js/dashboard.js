@@ -422,7 +422,11 @@
         currentUser.fullName = name;
         currentUser.phone = phone;
         currentUser.address = address;
-        localStorage.setItem("hv_current_user", JSON.stringify(currentUser));
+        if (typeof Auth !== "undefined" && typeof Auth.saveSession === "function") {
+          Auth.saveSession(currentUser);
+        } else if (typeof API !== "undefined" && API.Auth && typeof API.Auth.saveSessionCookie === "function") {
+          API.Auth.saveSessionCookie(currentUser, currentUser.authSource || "backend");
+        }
         setupUser();
       }
 

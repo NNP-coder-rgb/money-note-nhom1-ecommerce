@@ -18,25 +18,135 @@
       const isLocalHost = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
       if (isFileProto || (isLocalHost && window.location.port !== "8000")) {
         const defaultPort = window.BACKEND_PORT || "8000";
-        API_BASE = `http://127.0.0.1:${defaultPort}/api/v1`;
+        const host = isLocalHost ? window.location.hostname : "127.0.0.1";
+        API_BASE = `http://${host}:${defaultPort}/api/v1`;
       }
     }
   }
 
-  const TOKEN_KEY = "hybrid_access_token";
+  const SESSION_COOKIE_KEY = "hv_current_user";
+  const GOOGLE_ACC_COOKIE_KEY = "hv_browser_google_account";
+  const COOKIE_DAYS = 7;
+
+  function canUseDocumentCookies() {
+    return typeof document !== "undefined" && typeof document.cookie === "string";
+  }
+
+  function setCookie(name, value, days = COOKIE_DAYS) {
+    if (!canUseDocumentCookies()) return;
+    const maxAge = Math.max(1, Math.floor(days * 24 * 60 * 60));
+    const secureFlag = (typeof window !== "undefined" && window.location && window.location.protocol === "https:") ? "; Secure" : "";
+    document.cookie = `${name}=${encodeURIComponent(String(value))}; Path=/; Max-Age=${maxAge}; SameSite=Lax${secureFlag}`;
+  }
+
+  function getCookie(name) {
+    if (!canUseDocumentCookies()) return null;
+    const prefix = name + "=";
+    const parts = document.cookie.split(";");
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i].trim();
+      if (part.indexOf(prefix) === 0) {
+        try {
+          return decodeURIComponent(part.substring(prefix.length));
+        } catch (e) {
+          return part.substring(prefix.length);
+        }
+      }
+    }
+    return null;
+  }
+
+  function deleteCookie(name) {
+    if (!canUseDocumentCookies()) return;
+    const secureFlag = (typeof window !== "undefined" && window.location && window.location.protocol === "https:") ? "; Secure" : "";
+    document.cookie = `${name}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax${secureFlag}`;
+  }
+
+  function clearLegacyLocalAuth() {
+    if (typeof localStorage === "undefined") return;
+    try {
+      localStorage.removeItem("hybrid_access_token");
+      localStorage.removeItem("hv_access_token");
+      localStorage.removeItem("hybrid_current_user");
+      localStorage.removeItem("hv_current_user");
+      localStorage.removeItem("hv_browser_google_account");
+    } catch (e) {}
+  }
+
+  function toCompactSessionUser(user, authSource) {
+    if (!user) return null;
+    let avatar = user.avatar || user.avatar_url || "assets/images/avatars/default-avatar.svg";
+    if (typeof avatar === "string" && avatar.startsWith("data:") && avatar.length > 512) {
+      avatar = "assets/images/avatars/default-avatar.svg";
+    }
+    const roleVal = (user.role || "buyer").toLowerCase();
+    return {
+      id: user.id,
+      fullName: user.fullName || user.full_name || user.name || user.username || "Người dùng",
+      name: user.name || user.fullName || user.full_name || user.username || "Người dùng",
+      username: user.username || (user.email ? String(user.email).split("@")[0] : "user"),
+      email: user.email || "",
+      phone: user.phone || "",
+      role: roleVal,
+      avatar: avatar,
+      membershipTitle: user.membershipTitle || user.membership_title || "VIP MEMBER",
+      kycStatus: user.kycStatus || (user.is_verified ? "VERIFIED" : "UNVERIFIED"),
+      isVerified: Boolean(user.isVerified || user.is_verified || user.kycStatus === "VERIFIED"),
+      isAuthenticated: true,
+      authSource: authSource || user.authSource || "backend",
+    };
+  }
+
+  function saveUserSessionCookie(user, authSource = "backend") {
+    const compact = toCompactSessionUser(user, authSource);
+    if (!compact) return null;
+    if (canUseDocumentCookies()) {
+      setCookie(SESSION_COOKIE_KEY, JSON.stringify(compact), COOKIE_DAYS);
+      clearLegacyLocalAuth();
+    } else if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem(SESSION_COOKIE_KEY, JSON.stringify(compact));
+      } catch (e) {}
+    }
+    return compact;
+  }
+
+  function getUserSessionCookie() {
+    if (canUseDocumentCookies()) {
+      try {
+        const raw = getCookie(SESSION_COOKIE_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return null;
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        return JSON.parse(localStorage.getItem(SESSION_COOKIE_KEY) || "null");
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function clearAllAuthCookies() {
+    deleteCookie(SESSION_COOKIE_KEY);
+    deleteCookie("hybrid_access_token");
+    deleteCookie("hv_access_token");
+    deleteCookie("hybrid_current_user");
+    deleteCookie(GOOGLE_ACC_COOKIE_KEY);
+    clearLegacyLocalAuth();
+  }
+
+  // Dọn sạch token/session cũ trong localStorage nếu đang chạy trên trình duyệt
+  if (canUseDocumentCookies()) {
+    clearLegacyLocalAuth();
+  }
 
   /**
-   * Hàm gọi fetch có bọc xử lý Token, JSON, và Báo lỗi chuẩn
+   * Hàm gọi fetch có bọc xử lý HttpOnly Cookie (credentials: "include"), JSON, và Báo lỗi chuẩn
    */
   async function request(endpoint, options = {}) {
     const url = `${API_BASE}${endpoint}`;
     const headers = options.headers || {};
-
-    // Gắn Bearer Token nếu có trong localStorage
-    const token = localStorage.getItem(TOKEN_KEY) || localStorage.getItem("hv_access_token");
-    if (token && !headers["Authorization"]) {
-      headers["Authorization"] = token.toLowerCase().startsWith("bearer ") ? token : `Bearer ${token}`;
-    }
 
     if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
@@ -44,6 +154,7 @@
 
     const config = {
       ...options,
+      credentials: "include",
       headers
     };
 
@@ -84,24 +195,26 @@
         method: "POST",
         body: JSON.stringify({ username_or_phone: usernameOrPhone, password })
       });
-      if (res.data && res.data.access_token) {
-        localStorage.setItem(TOKEN_KEY, res.data.access_token);
-        localStorage.setItem("hv_access_token", res.data.access_token);
-        localStorage.setItem("hv_current_user", JSON.stringify(res.data.user));
-        localStorage.setItem("hybrid_current_user", JSON.stringify(res.data.user));
+      if (res.data && res.data.user) {
+        saveUserSessionCookie(res.data.user, "backend");
       }
       return res;
     },
 
     async register(userData) {
-      return await request("/auth/register", {
+      const res = await request("/auth/register", {
         method: "POST",
         body: JSON.stringify(userData)
       });
+      if (res && res.success && res.data) {
+        saveUserSessionCookie(res.data, "backend");
+      }
+      return res;
     },
 
     async getMe(userId) {
-      return await request(`/auth/me?user_id=${userId}`);
+      const suffix = userId ? `?user_id=${userId}` : "";
+      return await request(`/auth/me${suffix}`);
     },
 
     async updateProfile(userId, profileData) {
@@ -153,10 +266,14 @@
     },
 
     async loginWithPhoneOtp(phone, otp, role = "buyer") {
-      return await request("/auth/otp/login-phone", {
+      const res = await request("/auth/otp/login-phone", {
         method: "POST",
         body: JSON.stringify({ phone, otp, role })
       });
+      if (res && res.success && res.data && res.data.user) {
+        saveUserSessionCookie(res.data.user, "backend");
+      }
+      return res;
     },
 
     // Lấy cấu hình Google OAuth 2.0 & xác thực Token thật
@@ -165,10 +282,40 @@
     },
 
     async verifyGoogleOAuthToken(accessToken, role = "buyer") {
-      return await request("/auth/oauth/google/verify-token", {
+      const res = await request("/auth/oauth/google/verify-token", {
         method: "POST",
         body: JSON.stringify({ access_token: accessToken, role })
       });
+      if (res && res.success && res.data && res.data.user) {
+        saveUserSessionCookie(res.data.user, "backend");
+      }
+      return res;
+    },
+
+    async restoreSessionFromCookie() {
+      if (!canUseDocumentCookies()) return null;
+      const existing = getUserSessionCookie();
+      try {
+        const res = await request("/auth/me");
+        if (res && res.success && res.data) {
+          const restored = saveUserSessionCookie(res.data, "backend");
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("auth:changed", { detail: { user: restored } }));
+          }
+          return restored;
+        }
+      } catch (err) {
+        const msg = String((err && err.message) || "").toLowerCase();
+        const isUnauthorized = msg.includes("401") || msg.includes("không hợp lệ") || msg.includes("hết hạn") || msg.includes("yêu cầu đăng nhập");
+        if (isUnauthorized && existing && existing.authSource === "backend") {
+          clearAllAuthCookies();
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("auth:logout"));
+            window.dispatchEvent(new CustomEvent("auth:changed", { detail: { user: null } }));
+          }
+        }
+      }
+      return existing;
     },
 
     async getAddresses(userId) {
@@ -202,15 +349,27 @@
     },
 
     logout() {
+      clearAllAuthCookies();
       try {
-        localStorage.removeItem(TOKEN_KEY);
-        localStorage.removeItem("hv_access_token");
-        localStorage.removeItem("hybrid_current_user");
-        localStorage.removeItem("hv_current_user");
-        localStorage.removeItem("hv_browser_google_account");
         sessionStorage.clear();
       } catch (e) {}
-    }
+      if (typeof fetch === "function") {
+        try {
+          fetch(`${API_BASE}/auth/logout`, {
+            method: "POST",
+            credentials: "include",
+            keepalive: true
+          }).catch(() => {});
+        } catch (e) {}
+      }
+    },
+
+    setCookie,
+    getCookie,
+    deleteCookie,
+    saveSessionCookie: saveUserSessionCookie,
+    getSessionCookie: getUserSessionCookie,
+    clearSessionCookie: clearAllAuthCookies
   };
 
   // ==============================================================
@@ -502,6 +661,11 @@
   // Xuất ra phạm vi toàn cục (Global Window)
   global.API = {
     BASE_URL: API_BASE,
+    Cookie: {
+      set: setCookie,
+      get: getCookie,
+      remove: deleteCookie
+    },
     Auth: AuthAPI,
     Catalog: CatalogAPI,
     Offer: OfferAPI,
@@ -513,5 +677,14 @@
     Admin: AdminAPI,
     Upload: UploadAPI
   };
+
+  // Tự động khôi phục phiên đăng nhập từ HttpOnly Cookie khi người dùng quay lại trang
+  if (typeof window !== "undefined" && canUseDocumentCookies()) {
+    const search = (window.location && window.location.search) || "";
+    const isLogoutNav = search.includes("action=logout") || search.includes("logout=true");
+    if (!isLogoutNav) {
+      AuthAPI.restoreSessionFromCookie();
+    }
+  }
 
 })(typeof window !== "undefined" ? window : this);

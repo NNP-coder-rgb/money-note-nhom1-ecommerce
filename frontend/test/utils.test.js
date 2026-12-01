@@ -855,6 +855,47 @@ function runAdditionalTests() {
     assert.strictEqual(loginWithNew.user.email, targetEmail);
   });
 
+  it("Lưu phiên đăng nhập vào Cookie trên trình duyệt và KHÔNG ghi token/session vào localStorage", () => {
+    const cookieJar = {};
+    const prevDoc = global.document;
+    let storage = { hv_access_token: "legacy_token", hv_current_user: "legacy_user" };
+    global.localStorage = {
+      getItem: (k) => (k in storage ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+      removeItem: (k) => { delete storage[k]; },
+    };
+    global.document = {
+      get cookie() {
+        return Object.entries(cookieJar).map(([k, v]) => `${k}=${v}`).join("; ");
+      },
+      set cookie(str) {
+        const parts = String(str).split(";").map((s) => s.trim());
+        const eqIdx = parts[0].indexOf("=");
+        if (eqIdx === -1) return;
+        const name = parts[0].slice(0, eqIdx);
+        const val = parts[0].slice(eqIdx + 1);
+        const expired = parts.some((p) => p.toLowerCase() === "max-age=0");
+        if (expired) delete cookieJar[name];
+        else cookieJar[name] = val;
+      },
+    };
+
+    try {
+      const loginRes = Utils.Auth.mockLogin("phuc.nn@gmail.com", "pass123", "buyer");
+      assert.strictEqual(loginRes.success, true);
+      assert.ok(cookieJar.hv_current_user, "Phải lưu phiên người dùng vào Cookie");
+      assert.strictEqual(storage.hv_current_user, undefined, "Không được lưu hv_current_user vào localStorage");
+      assert.strictEqual(storage.hv_access_token, undefined, "Không được lưu hv_access_token vào localStorage");
+      assert.strictEqual(storage.hybrid_access_token, undefined, "Không được lưu hybrid_access_token vào localStorage");
+      assert.strictEqual(Utils.Auth.getCurrentUser().email, "phuc.nn@gmail.com", "Phải đọc lại đúng thông tin từ Cookie");
+
+      Utils.Auth.mockLogout();
+      assert.strictEqual(cookieJar.hv_current_user, undefined, "Cookie phiên đăng nhập phải bị xóa khi đăng xuất");
+    } finally {
+      global.document = prevDoc;
+    }
+  });
+
   finish();
 }
 
